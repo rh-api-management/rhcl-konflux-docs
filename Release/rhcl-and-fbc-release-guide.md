@@ -352,6 +352,8 @@ Before releasing RHCL, ensure you have:
    - All have `auto-release: "false"`, so every release is created manually.
    - Release notes text (description, synopsis, topic) currently lives here, but it can also be set in the RPA or the Release. Edit it only if the advisory text must change.
 
+   > **⚠ Known issue:** Some production ReleasePlans in `konflux-release-data` contain text that says "staging" even though they target production. Before releasing, verify the advisory text matches the target environment. Either fix the text in git (merge via MR) or create a one-off ReleasePlan with the correct metadata.
+
 6. **Enterprise Contract Policies**
 
    RHCL uses these Enterprise Contract policies (each has a `-stage` twin for staging):
@@ -419,6 +421,16 @@ If a release fails at the Pyxis step with a "repository not found" type error, t
 ## Step-by-Step: Releasing RHCL Components
 
 This section covers releasing operator images and bundles (not FBC).
+
+### Pre-Release Checklist
+
+Before starting a release, run through these recommended checks to avoid delays:
+
+- [ ] **Merge open Konflux references PRs.** Check all component repos (`*-product-build`) for open PRs that update Konflux task references (`.tekton/` files). Merging these ensures builds use current pipeline tasks and avoids EC violations from outdated tasks.
+- [ ] **Check build freshness against credential rotation.** Review the last successful build date for each component. If a build predates the most recent credential rotation (typically every 90 days), it may fail on the next run. Trigger a fresh build before relying on that component's Snapshot.
+- [ ] **Verify task versions.** Confirm your `.tekton/` pipeline definitions use current Tekton task versions (e.g., `buildah` 0.16.0 or later). Outdated task versions can cause EC policy failures at release time.
+
+> This checklist is not mandatory but catches the most common pre-release blockers.
 
 ### Step 1: Verify Builds are Complete
 
@@ -576,6 +588,8 @@ ReleasePlans are managed in git (see [Prerequisites](#prerequisites)), not appli
 
 2. **Only if the advisory text must change** and it is set in the ReleasePlan, edit the plan in `konflux-release-data` under `tenants-config/.../api-management-tenant/rhcl-releaseplans/rhcl-1-4/` or `rhcl-1-5/` (`spec.data.releaseNotes`: description, synopsis, topic). Merge the MR; ArgoCD applies it.
 
+   > **Tip:** Double-check the advisory text in production ReleasePlans — some may still contain "staging" wording copied from the stage plans. Fix this in git before releasing, or create a one-off ReleasePlan with the correct text.
+
 3. **Verify ReleasePlan is Matched**
    ```bash
    oc get releaseplan <your-releaseplan-name> -o yaml
@@ -658,6 +672,11 @@ When populating `issues.fixed`, include Jira issues whose **Fix Version** is the
 
    **Finding the CVEs:** collect them from the Jira issues for this release, then look each one up in the Red Hat CVE database (above) to confirm the identifier and severity. A security patch usually has several CVEs, so list all of them.
 
+   Additional advisory notes:
+   - **RHSA requires a non-empty `cves` list.** If you set `type: RHSA` but omit or leave `cves` empty, the release pipeline will fail. Always pair `RHSA` with at least one CVE entry.
+   - **Helm charts do not produce an advisory.** The `rhcl-{version}-helm-charts` application has no advisory type — omit `type`, `issues`, and `cves` from its Release.
+   - **`issues.fixed` is optional for CVE-only releases.** If a patch fixes only CVEs with no corresponding Jira issues, you can omit `issues.fixed` entirely (as noted above).
+
    Use the same `type` and `cves` on the stage Release as on the prod one, so staging exercises the same advisory path.
 
 3. **Modify the Release**
@@ -731,6 +750,9 @@ When populating `issues.fixed`, include Jira issues whose **Fix Version** is the
    - Go to: https://pyxis.engineering.redhat.com/
    - Search for repository: `rhcl-1/rhcl-rhel9-operator`
    - Verify new tags are listed
+
+4. **Check catalog.redhat.com** (production only)
+   - After a production release, verify images appear on [catalog.redhat.com](https://catalog.redhat.com) as a final sanity check. Search for the component name and confirm the new version is listed. This may take a short time to propagate.
 
 ### Step 8: Repeat for Other Components
 
@@ -947,6 +969,11 @@ The update process is identical for all operators in their respective supported 
 
 **Note**: Since all OCP version catalogs are components of the same `rhcl-file-based-catalog` application, a single release covers all OCP versions.
 
+> **Practical tips for FBC releases:**
+> - **Composite Snapshots:** When several OCP version catalogs change at once (e.g., updating 4.19, 4.20, and 4.21 together), you may need to create a manual composite Snapshot that includes all changed catalog components. The automatic Snapshot from a single push may only contain the last-built component.
+> - **FBC releases can take several hours** to complete — this is normal, especially for production releases that go through IIB processing for each OCP version. Do not cancel prematurely.
+> - **Check the FBC repo's Konflux references** before starting. Merge any open `.tekton/` update PRs in the `rhcl-file-based-catalog` repo to avoid EC violations during the FBC release.
+
 1. **Find FBC Snapshot**
    ```bash
    oc project api-management-tenant
@@ -1049,6 +1076,9 @@ The update process is identical for all operators in their respective supported 
      ```
    - Verify new version appears in the web console
 
+4. **Check catalog.redhat.com**
+   - As a final sanity check, verify the published images and operators appear on [catalog.redhat.com](https://catalog.redhat.com). Search for the operator name (e.g., "rhcl-operator") and confirm the latest version is listed. This reflects what customers see and may take a short time to update after a production release.
+
 ---
 
 ---
@@ -1082,6 +1112,8 @@ In 1.4 every operator is released and cataloged on its own, so a patch touches e
    - Run `tox`, then merge. Example MR: [!22121 "Tags for RHCL 1.4.3"](https://gitlab.cee.redhat.com/releng/konflux-release-data/-/merge_requests/22121)
 4. **Release to stage, then prod** for each changed application, following [Steps 5–7](#step-5-create-a-releaseplan). Set the Release `type` to `RHSA` and list the `cves` if the patch has any security fix, otherwise `RHBA` ([Step 6](#step-6-create-a-release)). Reuse the existing ReleasePlans (they live in `rhcl-releaseplans/rhcl-1-4/`); create new ones only if the advisory text must change.
 5. **Update the catalog** with the [`/add-bundle` skill](#step-1-update-fbc-catalog-yaml) ([FBC guide](#step-by-step-releasing-the-file-based-catalog)). For each released operator, add the new bundle to OCP 4.19–4.22 and add it to the **`stable-1.4`** channel (not the old `stable` channel), with `replaces` pointing at the previous 1.4.x. Use the same release you just made as the bundle source. Example: `Add rhcl-operator v1.4.4 to new stable-1.4 channel in OCP 4.19-4.22`.
+
+   > **Channel note:** For 1.4 patches, only `rhcl-operator` goes into the `stable-1.4` channel. The component operators (authorino, dns, limitador) go into the `stable` channel instead. This distinction is easy to miss — double-check the channel name before merging catalog changes.
 6. **Release the FBC** application to production.
 7. **Verify** the images in Pyxis and the new version in the index ([Step 6: Verify FBC Publication](#step-6-verify-fbc-publication)).
 
@@ -1089,7 +1121,7 @@ In 1.4 every operator is released and cataloged on its own, so a patch touches e
 
 In 1.5 the RHCL operator deploys all component operators from charts built into its image. A patch is therefore driven through `rhcl-operator-product-build`, and the catalog only needs the RHCL operator bundle.
 
-> There has not been a 1.5.x patch yet, so the build and RPA steps are based on how 1.5 is designed. Update this section after the first one.
+> The 1.5.x patch process follows the same general pattern as 1.4.x. Refer to the 1.4 patch steps above and adjust version numbers, branch names, and channel names accordingly. The key differences are listed in the [comparison table](#key-differences-at-a-glance) below.
 
 1. **Bump the component repos** (branch `rhcl-1.5`): authorino, limitador, dns-operator, mcp-gateway, wasm-shim, console plugin, etc. Merge the submodule bump PRs for the components that have fixes.
 2. **Let the nudges reach `rhcl-operator`.** Each component build opens a nudge PR in `rhcl-operator-product-build` that updates `bundle-generation/image-pullspecs/*.yaml`. The *Generate Component Charts*, *Generate Helm Chart* and *Generate Bundles* workflows then commit the regenerated charts and bundle manifests. Merge those PRs and wait for the build to finish.
